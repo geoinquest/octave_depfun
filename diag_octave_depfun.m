@@ -68,7 +68,7 @@ printf('After step3 (comments)  : %d chars\n', numel(stripped));
 printf('Stripped content (first 400 chars):\n---\n%s\n---\n', stripped(1:min(400,end)));
 
 printf('\n=== STEP 7: token extraction on stripped demo ===\n');
-call_toks = regexp(stripped, '\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', 'tokens');
+call_toks = regexp(stripped, '(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', 'tokens');
 printf('Call-position tokens (%d):\n', numel(call_toks));
 for k = 1:numel(call_toks)
   printf('  "%s"\n', call_toks{k}{1});

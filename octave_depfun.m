@@ -40,16 +40,20 @@ function deps = octave_depfun (filename, varargin)
     filename = [filename '.m'];
   endif
 
-  if ~exist(filename, 'file')
-    ## Try resolving via which() for functions already on the load path
-    [~, fbase, ~] = fileparts(filename);
+  [fdir, fbase, ~] = fileparts(filename);
+  if isempty(fdir)
+    ## Bare name (no directory component): exist() can return true for files on
+    ## the load path even when not in pwd, causing od_abspath to build a wrong
+    ## path.  Always resolve via which() first so we get a proper absolute path.
     w = which(fbase);
     [~, ~, wext] = fileparts(w);
     if ~isempty(w) && strcmpi(wext, '.m')
       filename = w;
-    else
+    elseif ~exist(filename, 'file')
       error('octave_depfun: file not found: %s', filename);
     endif
+  elseif ~exist(filename, 'file')
+    error('octave_depfun: file not found: %s', filename);
   endif
   filename = od_abspath(filename);
 
@@ -62,6 +66,19 @@ function deps = octave_depfun (filename, varargin)
     octave_share = octave_config_info('fcnfiledir');
   catch
   end_try_catch
+  if isempty(octave_share)
+    try
+      octave_share = __octave_config_info__('fcnfiledir');
+    catch
+    end_try_catch
+  endif
+  if isempty(octave_share)
+    w = which('fileparts');
+    if ~isempty(w)
+      [d, ~, ~] = fileparts(w);
+      [octave_share, ~, ~] = fileparts(d);
+    endif
+  endif
 
   if opts.debug
     printf('[debug] root file   : %s\n', filename);
@@ -76,7 +93,23 @@ function deps = octave_depfun (filename, varargin)
   state.dep_depths = [];
   state.dep_callers= {};
 
+  ## Temporarily add the root file's directory to the load path so that
+  ## which() can resolve sibling user functions when called from a different pwd.
+  root_dir = fileparts(filename);
+  path_was_added = false;
+  if ~isempty(root_dir) && ~any(strcmp(strsplit(path(), ':'), root_dir))
+    addpath(root_dir);
+    path_was_added = true;
+    if opts.debug
+      printf('[debug] addpath     : %s\n', root_dir);
+    endif
+  endif
+
   state = od_scan_file(filename, 0, '', state, opts, octave_share);
+
+  if path_was_added
+    rmpath(root_dir);
+  endif
 
   n = numel(state.dep_names);
   if n == 0
