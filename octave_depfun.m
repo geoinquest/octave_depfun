@@ -80,9 +80,17 @@ function deps = octave_depfun (filename, varargin)
     endif
   endif
 
+  ## Octave system .oct directory – same guard logic as octave_share.
+  octave_oct_dir = '';
+  try
+    octave_oct_dir = __octave_config_info__('octfiledir');
+  catch
+  end_try_catch
+
   if opts.debug
     printf('[debug] root file   : %s\n', filename);
     printf('[debug] octave_share: "%s"\n', octave_share);
+    printf('[debug] octave_oct  : "%s"\n', octave_oct_dir);
     printf('[debug] pwd         : %s\n', pwd());
   endif
 
@@ -105,7 +113,7 @@ function deps = octave_depfun (filename, varargin)
     endif
   endif
 
-  state = od_scan_file(filename, 0, '', state, opts, octave_share);
+  state = od_scan_file(filename, 0, '', state, opts, octave_share, octave_oct_dir);
 
   if path_was_added
     rmpath(root_dir);
@@ -228,7 +236,7 @@ endfunction
 ##   file mislabelled 'builtin' → filtered → 0 deps on macOS.
 ##   Fix: only compare when octave_share is non-empty.
 ## ============================================================
-function [fpath, ftype] = od_resolve (name, caller_path, octave_share, dbg)
+function [fpath, ftype] = od_resolve (name, caller_path, octave_share, octave_oct_dir, dbg)
 
   fpath = '<unknown>';
   ftype = 'unknown';
@@ -236,13 +244,15 @@ function [fpath, ftype] = od_resolve (name, caller_path, octave_share, dbg)
   ## 1. Same directory as the calling file
   caller_dir = fileparts(caller_path);
   if ~isempty(caller_dir)
-    candidate = fullfile(caller_dir, [name, '.m']);
-    if exist(candidate, 'file')
-      fpath = od_abspath(candidate);
-      ftype = 'user';
-      if dbg; printf('[debug]   resolve %-25s same-dir user  -> %s\n', name, fpath); endif
-      return;
-    endif
+    for ext = {'.m', '.oct', '.mex'}
+      candidate = fullfile(caller_dir, [name, ext{1}]);
+      if exist(candidate, 'file')
+        fpath = od_abspath(candidate);
+        ftype = 'user';
+        if dbg; printf('[debug]   resolve %-25s same-dir user  -> %s\n', name, fpath); endif
+        return;
+      endif
+    endfor
   endif
 
   ## 2. Octave load-path via which()
@@ -256,6 +266,15 @@ function [fpath, ftype] = od_resolve (name, caller_path, octave_share, dbg)
   ## Detect built-in: which() returns something like "built-in function 'sin'"
   ## or simply "built-in sin" on older versions.
   if ~isempty(strfind(found, 'built-in')) || ~isempty(strfind(found, 'built_in'))
+    fpath = '<builtin>';
+    ftype = 'builtin';
+    return;
+  endif
+
+  ## Octave 11: which() returns a relative source path like
+  ## "libinterp/corefcn/data.cc" for C++ builtins.  These are not real files
+  ## on disk — treat them as builtins rather than trying to open them.
+  if ~exist(found, 'file')
     fpath = '<builtin>';
     ftype = 'builtin';
     return;
@@ -276,8 +295,13 @@ function [fpath, ftype] = od_resolve (name, caller_path, octave_share, dbg)
   endif
 
   ## .oct / .mex / other compiled extension
+  ## Apply same system-vs-user guard as for .m files.
   fpath = found;
-  ftype = 'builtin';
+  if ~isempty(octave_oct_dir) && strncmp(found, octave_oct_dir, numel(octave_oct_dir))
+    ftype = 'builtin';
+  else
+    ftype = 'user';
+  endif
 
 endfunction
 
@@ -285,7 +309,7 @@ endfunction
 ## ============================================================
 ## Recursively scan a .m file and accumulate dependencies
 ## ============================================================
-function state = od_scan_file (filepath, depth, caller, state, opts, octave_share)
+function state = od_scan_file (filepath, depth, caller, state, opts, octave_share, octave_oct_dir)
 
   ## Don't visit the same file twice
   if any(strcmp(state.visited, filepath))
@@ -362,7 +386,7 @@ function state = od_scan_file (filepath, depth, caller, state, opts, octave_shar
       continue;
     endif
 
-    [resolved_path, ftype] = od_resolve(nm, filepath, octave_share, opts.debug);
+    [resolved_path, ftype] = od_resolve(nm, filepath, octave_share, octave_oct_dir, opts.debug);
 
     if strcmp(ftype, 'builtin') && ~opts.builtin; continue; endif
     if strcmp(ftype, 'unknown') && ~opts.debug;   continue; endif
@@ -381,8 +405,9 @@ function state = od_scan_file (filepath, depth, caller, state, opts, octave_shar
       state.dep_callers{end+1} = {caller};
     endif
 
-    if ~opts.toponly && strcmp(ftype, 'user')
-      state = od_scan_file(resolved_path, depth+1, filepath, state, opts, octave_share);
+    [~, ~, rext] = fileparts(resolved_path);
+    if ~opts.toponly && strcmp(ftype, 'user') && strcmpi(rext, '.m')
+      state = od_scan_file(resolved_path, depth+1, filepath, state, opts, octave_share, octave_oct_dir);
     endif
 
   endfor
